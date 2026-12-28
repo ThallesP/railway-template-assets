@@ -1,6 +1,8 @@
-# Copies Probo's official image to ghcr.io/<owner>/probo, unchanged (same digests).
+# Copies Probo's official image to ghcr.io/<owner>/probo for the Probo Railway template.
 # Probo publishes only to artifact.probo.inc, which Railway's template editor
-# rejects as an image source, so the Probo template pulls this copy instead.
+# rejects as an image source, so the template pulls this copy instead.
+# The layers are unchanged. Only the source label is changed to this repo, since
+# GitHub won't let this repo publish a package linked to getprobo/probo.
 name: Mirror Probo image
 
 on:
@@ -40,6 +42,7 @@ jobs:
         env:
           INPUT_TAG: ${{ inputs.tag }}
           OWNER: ${{ github.repository_owner }}
+          REPO_URL: ${{ github.server_url }}/${{ github.repository }}
         run: |
           set -euo pipefail
           DST="ghcr.io/$(echo "$OWNER" | tr '[:upper:]' '[:lower:]')/probo"
@@ -48,10 +51,15 @@ jobs:
             TAG=$(crane ls "$SRC" | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1)
           fi
           echo "Tag: $TAG"
-          if [ "$(crane digest "$DST:$TAG" 2>/dev/null || true)" = "$(crane digest "$SRC:$TAG")" ]; then
-            echo "$DST:$TAG is already up to date"
+          if crane digest "$DST:$TAG" >/dev/null 2>&1; then
+            echo "$DST:$TAG is already there"
           else
-            crane copy "$SRC:$TAG" "$DST:$TAG"
+            for arch in amd64 arm64; do
+              crane mutate --platform "linux/$arch" "$SRC:$TAG" \
+                --label "org.opencontainers.image.source=$REPO_URL" \
+                -t "$DST:$TAG-$arch"
+            done
+            crane index append -m "$DST:$TAG-amd64" -m "$DST:$TAG-arm64" -t "$DST:$TAG"
           fi
           if [ -z "$INPUT_TAG" ]; then
             crane tag "$DST:$TAG" latest
