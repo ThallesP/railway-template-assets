@@ -1,0 +1,59 @@
+# Copies Probo's official image to ghcr.io/<owner>/probo, unchanged (same digests).
+# Probo publishes only to artifact.probo.inc, which Railway's template editor
+# rejects as an image source, so the Probo template pulls this copy instead.
+name: Mirror Probo image
+
+on:
+  push:
+    branches: [main]
+    paths: [.github/workflows/mirror-probo.yml]
+  schedule:
+    - cron: "17 6 * * *"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Probo tag to copy, e.g. v0.382.0. Leave empty for the newest release."
+        required: false
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency: mirror-probo
+
+jobs:
+  mirror:
+    runs-on: ubuntu-latest
+    env:
+      SRC: artifact.probo.inc/probo/probo
+    steps:
+      - name: Install crane
+        run: |
+          mkdir -p "$HOME/bin"
+          curl -fsSL https://github.com/google/go-containerregistry/releases/latest/download/go-containerregistry_Linux_x86_64.tar.gz | tar -xz -C "$HOME/bin" crane
+          echo "$HOME/bin" >> "$GITHUB_PATH"
+
+      - name: Log in to ghcr.io
+        run: echo "${{ secrets.GITHUB_TOKEN }}" | crane auth login ghcr.io -u "${{ github.actor }}" --password-stdin
+
+      - name: Copy the image
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          set -euo pipefail
+          DST="ghcr.io/$(echo "$OWNER" | tr '[:upper:]' '[:lower:]')/probo"
+          TAG="$INPUT_TAG"
+          if [ -z "$TAG" ]; then
+            TAG=$(crane ls "$SRC" | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1)
+          fi
+          echo "Tag: $TAG"
+          if [ "$(crane digest "$DST:$TAG" 2>/dev/null || true)" = "$(crane digest "$SRC:$TAG")" ]; then
+            echo "$DST:$TAG is already up to date"
+          else
+            crane copy "$SRC:$TAG" "$DST:$TAG"
+          fi
+          if [ -z "$INPUT_TAG" ]; then
+            crane tag "$DST:$TAG" latest
+          fi
+          echo "### Mirrored \`$SRC:$TAG\` to \`$DST:$TAG\`" >> "$GITHUB_STEP_SUMMARY"
